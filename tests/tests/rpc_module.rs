@@ -715,3 +715,22 @@ async fn run_subscription(req: &str, rpc: &RpcModule<()>) -> (u64, Box<RawValue>
 
 	(*sub_id, sub_resp)
 }
+
+#[tokio::test]
+async fn blocking_method_panic_response_uses_request_id() {
+	let mut module = RpcModule::new(());
+	module.register_blocking_method::<RpcResult<()>, _>("panic", |_, _, _| panic!("boom")).unwrap();
+
+	// A panic in a blocking method surfaces as a `JoinError` which is turned
+	// into a JSON-RPC error response. The response must carry the request id,
+	// not `id: null`, so that clients can correlate the error with the call.
+	for (req, expected_id) in [
+		(r#"{"jsonrpc":"2.0","method":"panic","params":[],"id":42}"#, serde_json::json!(42)),
+		(r#"{"jsonrpc":"2.0","method":"panic","params":[],"id":"req-1"}"#, serde_json::json!("req-1")),
+	] {
+		let (rp, _sub_rx) = module.raw_json_request(req, 1).await.unwrap();
+		let resp = serde_json::from_str::<serde_json::Value>(rp.get()).unwrap();
+		assert_eq!(resp["id"], expected_id);
+		assert_eq!(resp["error"]["code"], serde_json::json!(ErrorCode::InternalError.code()));
+	}
+}

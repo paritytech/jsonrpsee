@@ -663,16 +663,17 @@ impl<Context: Send + Sync + 'static> RpcModule<Context> {
 				// NOTE: the extensions can't be mutated at this point so
 				// it's safe to clone it.
 				let extensions2 = extensions.clone();
+				let id2 = id.clone();
 
 				tokio::task::spawn_blocking(move || {
 					let rp = callback(params, ctx, extensions2.clone()).into_response();
 					MethodResponse::response(id, rp, max_response_size).with_extensions(extensions2)
 				})
-				.map(|result| match result {
+				.map(move |result| match result {
 					Ok(r) => r,
 					Err(err) => {
 						tracing::error!(target: LOG_TARGET, "Join error for blocking RPC method: {:?}", err);
-						MethodResponse::error(Id::Null, ErrorObject::from(ErrorCode::InternalError))
+						MethodResponse::error(id2, ErrorObject::from(ErrorCode::InternalError))
 							.with_extensions(extensions)
 					}
 				})
