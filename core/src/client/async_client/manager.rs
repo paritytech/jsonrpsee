@@ -65,8 +65,8 @@ pub(crate) enum RequestStatus {
 	Invalid,
 }
 
-type PendingCallOneshot = Option<oneshot::Sender<Result<RawResponseOwned, InvalidRequestId>>>;
-type PendingBatchOneshot = oneshot::Sender<Result<Vec<RawResponseOwned>, InvalidRequestId>>;
+type PendingCallOneshot = Option<oneshot::Sender<Result<RawResponseOwned, Error>>>;
+type PendingBatchOneshot = oneshot::Sender<Result<Vec<RawResponseOwned>, Error>>;
 type PendingSubscriptionOneshot = oneshot::Sender<Result<(SubscriptionReceiver, SubscriptionId<'static>), Error>>;
 type SubscriptionSink = SubscriptionSender;
 type UnsubscribeMethod = String;

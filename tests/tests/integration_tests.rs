@@ -1600,3 +1600,66 @@ async fn http_connection_guard_works() {
 		assert_eq!(conn_count, 1);
 	}
 }
+
+#[tokio::test]
+async fn oversized_ws_request_does_not_disconnect_client() {
+	let mut module = RpcModule::new(());
+	module
+		.register_async_method("slow", |_, _, _| async {
+			tokio::time::sleep(Duration::from_millis(200)).await;
+			"done"
+		})
+		.unwrap();
+	module.register_method("echo", |_, _, _| "ok").unwrap();
+	module
+		.register_subscription("sub_echo", "sub_echo", "unsub_echo", |_, pending, _, _| async move {
+			let _sink = pending.accept().await.unwrap();
+		})
+		.unwrap();
+
+	let server = ServerBuilder::default().build("127.0.0.1:0").await.unwrap();
+	let addr = server.local_addr().unwrap();
+	let handle = server.start(module);
+
+	let client = std::sync::Arc::new(
+		WsClientBuilder::default().max_request_size(256).build(format!("ws://{addr}")).await.unwrap(),
+	);
+
+	// Start a slow request that stays in flight while oversized requests are rejected locally.
+	let c1 = client.clone();
+	let slow_task = tokio::spawn(async move { c1.request::<String, _>("slow", rpc_params![]).await });
+
+	let oversized = "x".repeat(512);
+
+	// Oversized single request fails locally without closing the connection.
+	let err = client.request::<String, _>("echo", rpc_params![oversized.clone()]).await.unwrap_err();
+	assert!(matches!(err, jsonrpsee::core::ClientError::Transport(_)), "expected transport error, got: {err:?}");
+	assert!(client.is_connected());
+
+	// Oversized batch request fails locally without closing the connection.
+	let mut batch = BatchRequestBuilder::new();
+	batch.insert("echo", rpc_params![oversized.clone()]).unwrap();
+	let batch_err = client.batch_request::<String>(batch).await.unwrap_err();
+	assert!(
+		matches!(batch_err, jsonrpsee::core::ClientError::Transport(_)),
+		"expected transport error, got: {batch_err:?}"
+	);
+	assert!(client.is_connected());
+
+	// Oversized subscription request fails locally without closing the connection.
+	let sub_err = client
+		.subscribe::<String, _>("sub_echo", rpc_params![oversized], "unsub_echo")
+		.await
+		.unwrap_err();
+	assert!(
+		matches!(sub_err, jsonrpsee::core::ClientError::Transport(_)),
+		"expected transport error, got: {sub_err:?}"
+	);
+	assert!(client.is_connected());
+
+	// Both the in-flight slow request and subsequent requests succeed on the same connection.
+	assert_eq!(slow_task.await.unwrap().unwrap(), "done");
+	assert_eq!(client.request::<String, _>("echo", rpc_params![]).await.unwrap(), "ok");
+
+	handle.stop().unwrap();
+}

@@ -803,15 +803,29 @@ async fn handle_frontend_messages<S: TransportSenderT>(
 		FrontToBack::Batch(batch) => {
 			if let Err(send_back) = manager.lock().insert_pending_batch(batch.ids.clone(), batch.send_back) {
 				tracing::debug!(target: LOG_TARGET, "Batch request already pending: {:?}", batch.ids);
-				let _ = send_back.send(Err(InvalidRequestId::Occupied(format!("{:?}", batch.ids))));
+				let _ = send_back.send(Err(InvalidRequestId::Occupied(format!("{:?}", batch.ids)).into()));
 				return Ok(());
 			}
 
-			sender.send(batch.raw).await?;
+			if let Err(err) = sender.send(batch.raw).await {
+				if S::is_non_fatal_send_error(&err) {
+					if let Some(state) = manager.lock().complete_pending_batch(batch.ids) {
+						let _ = state.send_back.send(Err(Error::Transport(err.into())));
+					}
+					return Ok(());
+				}
+				return Err(err);
+			}
 		}
 		// User called `notification` on the front-end
 		FrontToBack::Notification(notif) => {
-			sender.send(notif).await?;
+			if let Err(err) = sender.send(notif).await {
+				if S::is_non_fatal_send_error(&err) {
+					tracing::warn!(target: LOG_TARGET, "Dropping notification rejected before send: {err}");
+					return Ok(());
+				}
+				return Err(err);
+			}
 		}
 		// User called `request` on the front-end
 		FrontToBack::Request(request) => {
@@ -819,12 +833,20 @@ async fn handle_frontend_messages<S: TransportSenderT>(
 				tracing::debug!(target: LOG_TARGET, "Denied duplicate method call");
 
 				if let Some(s) = send_back {
-					let _ = s.send(Err(InvalidRequestId::Occupied(request.id.to_string())));
+					let _ = s.send(Err(InvalidRequestId::Occupied(request.id.to_string()).into()));
 				}
 				return Ok(());
 			}
 
-			sender.send(request.raw).await?;
+			if let Err(err) = sender.send(request.raw).await {
+				if S::is_non_fatal_send_error(&err) {
+					if let Some(Some(send_back)) = manager.lock().complete_pending_call(request.id) {
+						let _ = send_back.send(Err(Error::Transport(err.into())));
+					}
+					return Ok(());
+				}
+				return Err(err);
+			}
 		}
 		// User called `subscribe` on the front-end.
 		FrontToBack::Subscribe(sub) => {
@@ -844,7 +866,17 @@ async fn handle_frontend_messages<S: TransportSenderT>(
 				return Ok(());
 			}
 
-			sender.send(sub.raw).await?;
+			if let Err(err) = sender.send(sub.raw).await {
+				if S::is_non_fatal_send_error(&err) {
+					let mut m = manager.lock();
+					if let Some((unsub_id, send_back, _)) = m.complete_pending_subscription(sub.subscribe_id) {
+						let _ = m.complete_pending_call(unsub_id);
+						let _ = send_back.send(Err(Error::Transport(err.into())));
+					}
+					return Ok(());
+				}
+				return Err(err);
+			}
 		}
 		// User dropped a subscription.
 		FrontToBack::SubscriptionClosed(sub_id) => {
