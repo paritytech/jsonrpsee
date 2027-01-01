@@ -190,6 +190,13 @@ pub trait TransportSenderT: 'static {
 	fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend {
 		async { Ok(()) }
 	}
+
+	/// Returns `true` if `err` indicates the message was rejected locally before being written
+	/// to the transport (e.g., exceeding `max_request_size`), so the connection itself remains
+	/// healthy and should stay open for other callers.
+	fn is_non_fatal_send_error(_err: &Self::Error) -> bool {
+		false
+	}
 }
 
 /// Message type received from the RPC server.
@@ -339,7 +346,7 @@ struct BatchMessage {
 	/// Request IDs.
 	ids: Range<u64>,
 	/// One-shot channel over which we send back the result of this request.
-	send_back: oneshot::Sender<Result<Vec<RawResponseOwned>, InvalidRequestId>>,
+	send_back: oneshot::Sender<Result<Vec<RawResponseOwned>, Error>>,
 }
 
 /// Request message.
@@ -350,7 +357,7 @@ struct RequestMessage {
 	/// Request ID.
 	id: Id<'static>,
 	/// One-shot channel over which we send back the result of this request.
-	send_back: Option<oneshot::Sender<Result<RawResponseOwned, InvalidRequestId>>>,
+	send_back: Option<oneshot::Sender<Result<RawResponseOwned, Error>>>,
 }
 
 /// Subscription message.

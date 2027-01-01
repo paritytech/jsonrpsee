@@ -265,6 +265,10 @@ where
 		}
 	}
 
+	fn is_non_fatal_send_error(err: &Self::Error) -> bool {
+		matches!(err, WsError::MessageTooLarge)
+	}
+
 	/// Sends out a ping request. Returns a `Future` that finishes when the request has been
 	/// successfully sent.
 	fn send_ping(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
